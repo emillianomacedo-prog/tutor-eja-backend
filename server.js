@@ -653,7 +653,7 @@ app.get('/api/atividades', async (req, res) => {
     const ids = atividadesPermitidas.map(a => a.id);
     const { data: respostas } = await supabase
       .from('respostas_atividades')
-      .select('atividade_id, status, nota, tentativas, feedback, arquivo_url')
+      .select('atividade_id, resposta, status, nota, tentativas, feedback, arquivo_url')
       .eq('aluno_id', alunoIdReal)
       .in('atividade_id', ids);
 
@@ -679,7 +679,8 @@ app.get('/api/atividades', async (req, res) => {
         nota: respAluno?.nota ?? null,
         tentativas: respAluno?.tentativas || 0,
         feedback: respAluno?.feedback || null,
-        arquivo_url: respAluno?.arquivo_url || null
+        arquivo_url: respAluno?.arquivo_url || null,
+        resposta_aluno: respAluno?.resposta || null
       };
     });
     return res.json({ atividades: atividadesTratadas });
