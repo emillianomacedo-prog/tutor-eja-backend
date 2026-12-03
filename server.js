@@ -902,6 +902,13 @@ app.get('/api/admin/correcoes-pendentes', verificarToken, async (req, res) => {
         segmento: matriculaInfo.segmento || 'N/I'
       };
     });
+    return res.json(formatado);
+  } catch (error) {
+    console.error('[correcoes-pendentes GET]', error);
+    return res.status(500).json({ erro: 'Erro ao carregar correções pendentes', detalhe: error.message });
+  }
+});
+
 app.post('/api/admin/corrigir-atividade/:resposta_id', verificarToken, async (req, res) => {
   const { resposta_id } = req.params;
   const { nota, feedback } = req.body;
@@ -925,6 +932,7 @@ app.post('/api/admin/corrigir-atividade/:resposta_id', verificarToken, async (re
       .eq('id', resposta_id)
       .select()
       .single();
+    if (error) throw error;
 return res.json({ mensagem: 'Corrigida!', resposta: data });
   } catch (error) {
     console.error('[corrigir-atividade POST]', error);
