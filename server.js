@@ -902,11 +902,33 @@ app.get('/api/admin/correcoes-pendentes', verificarToken, async (req, res) => {
         segmento: matriculaInfo.segmento || 'N/I'
       };
     });
+app.post('/api/admin/corrigir-atividade/:resposta_id', verificarToken, async (req, res) => {
+  const { resposta_id } = req.params;
+  const { nota, feedback } = req.body;
+  const notaNum = Number(nota);
 
-    return res.json(formatado);
+  if (Number.isNaN(notaNum) || notaNum < 0 || notaNum > 100) {
+    return res.status(400).json({ erro: 'Nota inválida (informe um valor entre 0 e 100).' });
+  }
+
+  try {
+    const status = notaNum >= 60 ? 'FINALIZADA' : 'REFAZER';
+    const { data, error } = await supabase
+      .from('respostas_atividades')
+      .update({
+        nota: notaNum,
+        feedback: feedback || '',
+        status,
+        corrigido_por: 'professor',
+        corrigido_em: new Date().toISOString()
+      })
+      .eq('id', resposta_id)
+      .select()
+      .single();
+return res.json({ mensagem: 'Corrigida!', resposta: data });
   } catch (error) {
-    console.error('[correcoes-pendentes GET]', error);
-    return res.status(500).json({ erro: 'Erro ao carregar correções pendentes', detalhe: error.message });
+    console.error('[corrigir-atividade POST]', error);
+    return res.status(500).json({ erro: 'Erro ao salvar correção.', detalhe: error.message });
   }
 });
 
