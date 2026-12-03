@@ -807,6 +807,24 @@ app.delete('/api/admin/atividades/:id', verificarToken, async (req, res) => {
 // =====================================================================
 // ROTAS DO PAINEL DO PROFESSOR (CORREÇÕES)
 // =====================================================================
+// Rota sob demanda para carregar anexo pesado apenas quando o professor abrir
+app.get('/api/admin/resposta-arquivo/:resposta_id', verificarToken, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('respostas_atividades')
+      .select('arquivo_url')
+      .eq('id', req.params.resposta_id)
+      .single();
+    if (error || !data?.arquivo_url) return res.status(404).json({ erro: 'Arquivo não encontrado.' });
+    let link = data.arquivo_url;
+    if (!link.startsWith('http') && !link.startsWith('data:')) {
+      link = `data:application/pdf;base64,${link}`;
+    }
+    return res.json({ arquivo_url: link });
+  } catch (err) {
+    return res.status(500).json({ erro: 'Erro ao carregar anexo.' });
+  }
+});
 
 app.get('/api/admin/correcoes-pendentes', verificarToken, async (req, res) => {
   try {
@@ -818,37 +836,6 @@ app.get('/api/admin/correcoes-pendentes', verificarToken, async (req, res) => {
       .eq('id', coordId)
       .maybeSingle();
 
-    const { data: respostas, error } = await supabase
-      .from('respostas_atividades')
-      .select('id, aluno_id, atividade_id, resposta, arquivo_url')
-      .eq('status', 'AGUARDANDO_CORRECAO');
-
-    if (error) throw error;
-    if (!respostas || respostas.length === 0) return res.json([]);
-
-    const ativIds = [...new Set(respostas.map(r => r.atividade_id).filter(Boolean))];
-    const alunoIds = [...new Set(respostas.map(r => r.aluno_id).filter(Boolean))];
-
-    const [{ data: atividades }, { data: alunos }, { data: matriculas }] = await Promise.all([
-      ativIds.length
-        ? supabase.from('atividades').select('id, enunciado, habilidade_codigo, area').in('id', ativIds)
-        : { data: [] },
-      alunoIds.length
-        ? supabase.from('alunos').select('id, nome_completo, cpf, laudo').in('id', alunoIds)
-        : { data: [] },
-      alunoIds.length
-        ? supabase.from('matriculas_estudos').select('aluno_id, turma, segmento, status').in('aluno_id', alunoIds)
-        : { data: [] }
-    ]);
-
-    const mapAtiv = Object.fromEntries((atividades || []).map(a => [String(a.id), a]));
-    const mapAluno = Object.fromEntries((alunos || []).map(al => [String(al.id), al]));
-    const mapMat = {};
-    (matriculas || []).forEach(m => {
-      const k = String(m.aluno_id);
-      if (!mapMat[k] || m.status === 'ativa') mapMat[k] = m;
-    });
-
     const norm = (s) => String(s || '')
       .toLowerCase()
       .normalize('NFD')
@@ -857,34 +844,64 @@ app.get('/api/admin/correcoes-pendentes', verificarToken, async (req, res) => {
 
     const areaProf = (coord && coord.papel === 'professor' && coord.area) ? norm(coord.area) : '';
 
-    const formatado = respostas
-      .filter(d => {
-        const ativ = mapAtiv[String(d.atividade_id)];
-        if (!ativ) return false;
-        if (areaProf) return norm(ativ.area) === areaProf;
-        return true;
-      })
-      .map(d => {
-        const ativ = mapAtiv[String(d.atividade_id)] || {};
-        const aluno = mapAluno[String(d.aluno_id)] || {};
-        const matriculaInfo = mapMat[String(d.aluno_id)] || {};
-        let linkArquivo = d.arquivo_url;
-        if (linkArquivo && !linkArquivo.startsWith('http') && !linkArquivo.startsWith('data:')) {
-          linkArquivo = `data:application/pdf;base64,${linkArquivo}`;
-        }
-        return {
-          resposta_id: d.id,
-          resposta: d.resposta,
-          arquivo_url: linkArquivo,
-          enunciado: ativ.enunciado || 'Enunciado não encontrado',
-          habilidade: ativ.habilidade_codigo || '',
-          aluno_nome: aluno.nome_completo || 'Aluno não identificado',
-          aluno_cpf: aluno.cpf || '',
-          aluno_laudo: aluno.laudo || null,
-          turma: matriculaInfo.turma || 'N/I',
-          segmento: matriculaInfo.segmento || 'N/I'
-        };
-      });
+    // 1. Busca primeiro apenas as atividades (leve e rápido)
+    const { data: todasAtiv, error: errAtiv } = await supabase
+      .from('atividades')
+      .select('id, enunciado, habilidade_codigo, area');
+    if (errAtiv) throw errAtiv;
+
+    const ativFiltradas = (todasAtiv || []).filter(a => !areaProf || norm(a.area) === areaProf);
+    if (ativFiltradas.length === 0) return res.json([]);
+
+    const ativIds = ativFiltradas.map(a => a.id);
+    const mapAtiv = Object.fromEntries(ativFiltradas.map(a => [String(a.id), a]));
+
+    // 2. Busca respostas pendentes APENAS dessas atividades e SEM o campo pesado arquivo_url
+    const { data: respostas, error: errResp } = await supabase
+      .from('respostas_atividades')
+      .select('id, aluno_id, atividade_id, resposta')
+      .eq('status', 'AGUARDANDO_CORRECAO')
+      .in('atividade_id', ativIds)
+      .limit(200);
+
+    if (errResp) throw errResp;
+    if (!respostas || respostas.length === 0) return res.json([]);
+
+    const alunoIds = [...new Set(respostas.map(r => r.aluno_id).filter(Boolean))];
+
+    const [{ data: alunos }, { data: matriculas }] = await Promise.all([
+      alunoIds.length
+        ? supabase.from('alunos').select('id, nome_completo, cpf, laudo').in('id', alunoIds)
+        : { data: [] },
+      alunoIds.length
+        ? supabase.from('matriculas_estudos').select('aluno_id, turma, segmento, status').in('aluno_id', alunoIds)
+        : { data: [] }
+    ]);
+
+    const mapAluno = Object.fromEntries((alunos || []).map(al => [String(al.id), al]));
+    const mapMat = {};
+    (matriculas || []).forEach(m => {
+      const k = String(m.aluno_id);
+      if (!mapMat[k] || m.status === 'ativa') mapMat[k] = m;
+    });
+
+    const formatado = respostas.map(d => {
+      const ativ = mapAtiv[String(d.atividade_id)] || {};
+      const aluno = mapAluno[String(d.aluno_id)] || {};
+      const matriculaInfo = mapMat[String(d.aluno_id)] || {};
+      return {
+        resposta_id: d.id,
+        resposta: d.resposta,
+        arquivo_url: null,
+        enunciado: ativ.enunciado || 'Enunciado não encontrado',
+        habilidade: ativ.habilidade_codigo || '',
+        aluno_nome: aluno.nome_completo || 'Aluno não identificado',
+        aluno_cpf: aluno.cpf || '',
+        aluno_laudo: aluno.laudo || null,
+        turma: matriculaInfo.turma || 'N/I',
+        segmento: matriculaInfo.segmento || 'N/I'
+      };
+    });
 
     return res.json(formatado);
   } catch (error) {
