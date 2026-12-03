@@ -812,47 +812,85 @@ app.get('/api/admin/correcoes-pendentes', verificarToken, async (req, res) => {
   try {
     const token = req.headers.authorization?.split(' ')[1];
     const coordId = token.split('_')[1];
-    const { data: coord } = await supabase.from('coordenadores').select('area, papel').eq('id', coordId).single();
-    let query = supabase.from('respostas_atividades')
-      .select(`
-        id, resposta, arquivo_url, atividade_id, 
-        atividades ( enunciado, habilidade_codigo, area ), 
-        alunos ( nome_completo, cpf, laudo, matriculas_estudos ( turma, segmento ) )
-      `)
-      .eq('status', 'AGUARDANDO_CORRECAO');
-    const { data, error } = await query;
-    if (error) throw error;
-    const filtrados = data.filter(d => {
-      if (coord && coord.papel === 'professor' && coord.area) return d.atividades.area === coord.area;
-      return true;
-    });
-    const formatado = filtrados.map(d => {
-      const matriculaInfo = d.alunos?.matriculas_estudos?.[0] || {};
-      let linkArquivo = d.arquivo_url;
-      if (linkArquivo && !linkArquivo.startsWith('http') && !linkArquivo.startsWith('data:')) {
-          linkArquivo = `data:application/pdf;base64,${linkArquivo}`;
-      }
-      return { 
-        resposta_id: d.id, resposta: d.resposta, arquivo_url: linkArquivo, enunciado: d.atividades.enunciado, habilidade: d.atividades.habilidade_codigo, aluno_nome: d.alunos.nome_completo, aluno_cpf: d.alunos.cpf, aluno_laudo: d.alunos.laudo, turma: matriculaInfo.turma || 'N/I', segmento: matriculaInfo.segmento || 'N/I'
-      };
-    });
-    return res.json(formatado);
-  } catch (error) { 
-    console.error(error);
-    return res.status(500).json({ erro: "Erro" }); 
-  }
-});
+    const { data: coord } = await supabase
+      .from('coordenadores')
+      .select('area, papel')
+      .eq('id', coordId)
+      .maybeSingle();
 
-app.post('/api/admin/corrigir-atividade/:resposta_id', verificarToken, async (req, res) => {
-  const { resposta_id } = req.params;
-  const { nota, feedback } = req.body;
-  if (nota < 0 || nota > 100) return res.status(400).json({ erro: 'Nota inválida' });
-  try {
-    const status = nota >= 60 ? 'FINALIZADA' : 'REFAZER';
-    const { data, error } = await supabase.from('respostas_atividades').update({ nota, feedback, status, corrigido_por: 'professor', corrigido_em: new Date().toISOString() }).eq('id', resposta_id).select().single();
+    const { data: respostas, error } = await supabase
+      .from('respostas_atividades')
+      .select('id, aluno_id, atividade_id, resposta, arquivo_url')
+      .eq('status', 'AGUARDANDO_CORRECAO');
+
     if (error) throw error;
-    return res.json({ mensagem: 'Corrigida!', resposta: data });
-  } catch (error) { return res.status(500).json({ erro: 'Erro' }); }
+    if (!respostas || respostas.length === 0) return res.json([]);
+
+    const ativIds = [...new Set(respostas.map(r => r.atividade_id).filter(Boolean))];
+    const alunoIds = [...new Set(respostas.map(r => r.aluno_id).filter(Boolean))];
+
+    const [{ data: atividades }, { data: alunos }, { data: matriculas }] = await Promise.all([
+      ativIds.length
+        ? supabase.from('atividades').select('id, enunciado, habilidade_codigo, area').in('id', ativIds)
+        : { data: [] },
+      alunoIds.length
+        ? supabase.from('alunos').select('id, nome_completo, cpf, laudo').in('id', alunoIds)
+        : { data: [] },
+      alunoIds.length
+        ? supabase.from('matriculas_estudos').select('aluno_id, turma, segmento, status').in('aluno_id', alunoIds)
+        : { data: [] }
+    ]);
+
+    const mapAtiv = Object.fromEntries((atividades || []).map(a => [String(a.id), a]));
+    const mapAluno = Object.fromEntries((alunos || []).map(al => [String(al.id), al]));
+    const mapMat = {};
+    (matriculas || []).forEach(m => {
+      const k = String(m.aluno_id);
+      if (!mapMat[k] || m.status === 'ativa') mapMat[k] = m;
+    });
+
+    const norm = (s) => String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+
+    const areaProf = (coord && coord.papel === 'professor' && coord.area) ? norm(coord.area) : '';
+
+    const formatado = respostas
+      .filter(d => {
+        const ativ = mapAtiv[String(d.atividade_id)];
+        if (!ativ) return false;
+        if (areaProf) return norm(ativ.area) === areaProf;
+        return true;
+      })
+      .map(d => {
+        const ativ = mapAtiv[String(d.atividade_id)] || {};
+        const aluno = mapAluno[String(d.aluno_id)] || {};
+        const matriculaInfo = mapMat[String(d.aluno_id)] || {};
+        let linkArquivo = d.arquivo_url;
+        if (linkArquivo && !linkArquivo.startsWith('http') && !linkArquivo.startsWith('data:')) {
+          linkArquivo = `data:application/pdf;base64,${linkArquivo}`;
+        }
+        return {
+          resposta_id: d.id,
+          resposta: d.resposta,
+          arquivo_url: linkArquivo,
+          enunciado: ativ.enunciado || 'Enunciado não encontrado',
+          habilidade: ativ.habilidade_codigo || '',
+          aluno_nome: aluno.nome_completo || 'Aluno não identificado',
+          aluno_cpf: aluno.cpf || '',
+          aluno_laudo: aluno.laudo || null,
+          turma: matriculaInfo.turma || 'N/I',
+          segmento: matriculaInfo.segmento || 'N/I'
+        };
+      });
+
+    return res.json(formatado);
+  } catch (error) {
+    console.error('[correcoes-pendentes GET]', error);
+    return res.status(500).json({ erro: 'Erro ao carregar correções pendentes', detalhe: error.message });
+  }
 });
 
 // =====================================================================
