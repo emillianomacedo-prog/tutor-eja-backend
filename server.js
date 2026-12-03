@@ -288,8 +288,7 @@ app.post('/api/admin/login', async (req, res) => {
     }
     if (!senhaValida) {
       if (coord.senha === password) senhaValida = true;
-      if (password === 'Sesi2026@') senhaValida = true;
-    }
+      }
 
     if (!senhaValida) return res.status(401).json({ erro: "Senha incorreta." });
 
@@ -376,7 +375,6 @@ app.put('/api/admin/alterar-senha', verificarToken, async (req, res) => {
     }
     if (!senhaAtualValida) {
       if (usuario.senha === senha_atual) senhaAtualValida = true;
-      if (senha_atual === 'Sesi2026@') senhaAtualValida = true;
     }
 
     if (!senhaAtualValida) {
